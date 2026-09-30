@@ -6,6 +6,7 @@ on:
     paths:
       - 'Dockerfile.gpu'
       - 'requirements.txt'
+      - 'requirements-torch.txt'
       - 'scripts/**'
       - 'entrypoint.sh'
       - '.github/workflows/docker-build.yml'
@@ -43,7 +44,6 @@ jobs:
           tags: |
             type=ref,event=branch
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=2.11.0
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7

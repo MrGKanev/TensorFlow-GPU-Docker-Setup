@@ -11,7 +11,21 @@ A ready-to-use Docker environment for TensorFlow GPU workloads. It is based on `
 - Legacy Keras 2 compatibility (`TF_USE_LEGACY_KERAS=1` and `tf-keras`)
 - PyTorch, NumPy, pandas, scikit-learn, Matplotlib, OpenCV, Graphviz, and OpenPyXL
 - GPU diagnostics, benchmarks, and a live performance monitor
-- Docker Compose configuration with NVIDIA GPU access, a pip cache, and ports for Jupyter Lab and TensorBoard
+- Docker Compose configuration with NVIDIA GPU access and ports for Jupyter Lab and TensorBoard
+
+## Image size
+
+The base image already includes TensorFlow 2.16.1. This project pins TensorFlow and legacy Keras to compatible versions so pip does not install a second TensorFlow version in a later layer. PyTorch stays in its own layer to make changes to other requirements faster to rebuild.
+
+The base image also ships a Python 3.11 release candidate. The Dockerfile upgrades it to a stable Python 3.11 from the deadsnakes Ubuntu PPA before installing PyTorch. `requirements-torch.txt` allows PyTorch 2.3 or newer, so a fresh build may select a newer release. The tested build used Python 3.11.16 and PyTorch 2.14.0 with CUDA on an RTX 4070.
+
+The GPU image remains large because it includes CUDA, cuDNN, TensorFlow, PyTorch, and Jupyter. To inspect the image and local build cache separately:
+
+```bash
+docker image ls tensorflow-gpu-custom
+docker history tensorflow-gpu-custom
+docker system df
+```
 
 ## Prerequisites
 
@@ -106,6 +120,12 @@ docker compose exec tensorflow-gpu python /app/scripts/check_gpu.py
 ```
 
 This verifies that TensorFlow was built with CUDA support, lists available GPUs, and executes a tensor operation on the first GPU.
+
+To check that PyTorch can also compute on the GPU:
+
+```bash
+docker compose exec tensorflow-gpu python -c "import torch; x = torch.tensor([1., 2.], device='cuda'); print(torch.__version__, (x * 2).cpu().tolist())"
+```
 
 ### Benchmarks
 

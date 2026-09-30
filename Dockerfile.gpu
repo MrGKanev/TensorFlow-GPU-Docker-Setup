@@ -32,22 +32,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-# Upgrade pip and handle opencv conflicts in one layer
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip uninstall -y opencv-python
+# The upstream image ships Python 3.11.0rc1, which lacks APIs used by newer
+# PyTorch releases. Upgrade the same Python minor version in place so the
+# preinstalled TensorFlow packages remain available. The RC Ubuntu package
+# places sre_compile.py in a different package, requiring force-overwrite.
+RUN curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF23C5A6CF475977595C89F51BA6932366A755776' \
+        | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg \
+    && echo 'deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main' \
+        > /etc/apt/sources.list.d/deadsnakes.list \
+    && apt-get update \
+    && apt-get -o Dpkg::Options::=--force-overwrite install -y --no-install-recommends \
+        python3.11 python3.11-dev python3.11-venv \
+    && python -c "import sys; assert hasattr(sys, 'get_int_max_str_digits')" \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Install torch in its own layer so it stays cached independently of
 # requirements.txt - editing other deps below won't force a torch re-download.
 # Version is tracked in requirements-torch.txt (bump it there, not here)
 COPY requirements-torch.txt .
-RUN pip install --no-cache-dir -r requirements-torch.txt \
-    && pip cache purge
+RUN python -m pip install --no-cache-dir --upgrade pip \
+    && python -m pip uninstall -y opencv-python \
+    && python -m pip install --no-cache-dir -r requirements-torch.txt
 
-# Copy requirements and install packages in one optimized layer
+# Install the remaining packages after PyTorch so changes here reuse its layer.
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
-    && pip cache purge \
-    && find /usr/local/lib/python3.* -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+RUN python -m pip install --no-cache-dir -r requirements.txt
 
 # Create scripts directory and copy scripts in one layer
 COPY scripts/ ./scripts/

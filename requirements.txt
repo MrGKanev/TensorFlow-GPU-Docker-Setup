@@ -9,8 +9,10 @@ numpy>=1.24.0,<2.0.0
 # installed in its own Dockerfile layer so its large download stays cached
 # when unrelated deps here change
 
-# Legacy Keras 2 compatibility layer for TF 2.16+
-tf-keras>=2.16.0
+# Keep the TensorFlow version supplied by the base image.
+# Newer tf-keras versions would upgrade this large package in a later layer.
+tensorflow==2.16.1
+tf-keras==2.16.0
 
 # Computer vision
 opencv-python-headless>=4.8.0,<5.0.0
