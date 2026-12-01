@@ -1,13 +1,69 @@
+# syntax=docker/dockerfile:1
+#
+# Layer order is deliberate: least-frequently-changed steps first, so an edit
+# only rebuilds the layers after it. Metadata (LABEL) and runtime-only ENV are
+# at the bottom so tweaking them never re-runs the apt/pip layers.
+# BuildKit cache mounts keep apt/pip downloads across rebuilds, so even when a
+# layer IS invalidated, packages (torch especially) aren't re-downloaded.
+
 # Use the official TensorFlow GPU image with a specific version
 FROM tensorflow/tensorflow:2.16.1-gpu-jupyter
 
-# Set image metadata
-LABEL name="tensorflow-gpu-custom" \
-    maintainer="mail@gkanev.com" \
-    version="2.0" \
-    description="TensorFlow GPU image with additional tools for ML"
+WORKDIR /app
 
-# Additional NVIDIA environment variables for better performance
+# Let apt keep downloaded .debs so the cache mounts below are effective
+RUN rm -f /etc/apt/apt.conf.d/docker-clean \
+    && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+
+# The upstream image ships Python 3.11.0rc1, which lacks APIs used by newer
+# PyTorch releases. Upgrade the same Python minor version in place so the
+# preinstalled TensorFlow packages remain available. The RC Ubuntu package
+# places sre_compile.py in a different package, requiring force-overwrite.
+# Placed before the system-deps layer: it is the heaviest, most stable apt step.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF23C5A6CF475977595C89F51BA6932366A755776' \
+        | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg \
+    && echo 'deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main' \
+        > /etc/apt/sources.list.d/deadsnakes.list \
+    && apt-get update \
+    && apt-get -o Dpkg::Options::=--force-overwrite install -y --no-install-recommends \
+        python3.11 python3.11-dev python3.11-venv \
+    && python -c "import sys; assert hasattr(sys, 'get_int_max_str_digits')"
+
+# System libraries (more likely to be edited than the Python upgrade above)
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        libgl1-mesa-glx \
+        libglib2.0-0 \
+        libsm6 \
+        libxext6 \
+        libxrender-dev \
+        libgomp1
+
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# Install torch in its own layer so it stays cached independently of
+# requirements.txt - editing other deps below won't force a torch re-download.
+# Version is tracked in requirements-torch.txt (bump it there, not here)
+COPY requirements-torch.txt .
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --upgrade pip \
+    && python -m pip uninstall -y opencv-python \
+    && python -m pip install -r requirements-torch.txt
+
+# Install the remaining packages after PyTorch so changes here reuse its layer.
+COPY requirements.txt .
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install -r requirements.txt
+
+# Small, frequently edited files last. --chmod avoids a separate chmod layer.
+COPY --chmod=755 entrypoint.sh /entrypoint.sh
+COPY --chmod=755 scripts/ ./scripts/
+
+# Runtime-only environment. Kept below the install layers so changing a TF/GPU
+# tuning value doesn't invalidate apt/pip layers.
 ENV NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility \
     TF_FORCE_GPU_ALLOW_GROWTH=true \
@@ -18,56 +74,11 @@ ENV NVIDIA_VISIBLE_DEVICES=all \
     PATH="/usr/local/cuda/bin:${PATH}" \
     LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH}"
 
-# Set working directory
-WORKDIR /app
-
-# Install system dependencies in one layer with cleanup
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgl1-mesa-glx \
-    libglib2.0-0 \
-    libsm6 \
-    libxext6 \
-    libxrender-dev \
-    libgomp1 \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
-# The upstream image ships Python 3.11.0rc1, which lacks APIs used by newer
-# PyTorch releases. Upgrade the same Python minor version in place so the
-# preinstalled TensorFlow packages remain available. The RC Ubuntu package
-# places sre_compile.py in a different package, requiring force-overwrite.
-RUN curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF23C5A6CF475977595C89F51BA6932366A755776' \
-        | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg \
-    && echo 'deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main' \
-        > /etc/apt/sources.list.d/deadsnakes.list \
-    && apt-get update \
-    && apt-get -o Dpkg::Options::=--force-overwrite install -y --no-install-recommends \
-        python3.11 python3.11-dev python3.11-venv \
-    && python -c "import sys; assert hasattr(sys, 'get_int_max_str_digits')" \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-
-# Install torch in its own layer so it stays cached independently of
-# requirements.txt - editing other deps below won't force a torch re-download.
-# Version is tracked in requirements-torch.txt (bump it there, not here)
-COPY requirements-torch.txt .
-RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip uninstall -y opencv-python \
-    && python -m pip install --no-cache-dir -r requirements-torch.txt
-
-# Install the remaining packages after PyTorch so changes here reuse its layer.
-COPY requirements.txt .
-RUN python -m pip install --no-cache-dir -r requirements.txt
-
-# Create scripts directory and copy scripts in one layer
-COPY scripts/ ./scripts/
-RUN chmod +x scripts/*.py
-
-# Copy and setup entrypoint
-COPY --chmod=755 entrypoint.sh /entrypoint.sh
-
-# # Remove unnecessary files to reduce image size
-# RUN apt-get autoremove -y \
-#     && rm -rf requirements.txt
+# Image metadata last: bumping the version only rebuilds this metadata layer.
+LABEL name="tensorflow-gpu-custom" \
+    maintainer="mail@gkanev.com" \
+    version="3.0" \
+    description="TensorFlow GPU image with additional tools for ML"
 
 # Fall back to running the container command directly (with a one-time
 # warning) if /entrypoint.sh is ever missing or not executable, instead of

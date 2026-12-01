@@ -9,9 +9,18 @@ on:
       - 'requirements-torch.txt'
       - 'scripts/**'
       - 'entrypoint.sh'
+      - '.dockerignore'
       - '.github/workflows/docker-build.yml'
   pull_request:
     branches: [ master ]
+    paths:
+      - 'Dockerfile.gpu'
+      - 'requirements.txt'
+      - 'requirements-torch.txt'
+      - 'scripts/**'
+      - 'entrypoint.sh'
+      - '.dockerignore'
+      - '.github/workflows/docker-build.yml'
   workflow_dispatch:
 
 jobs:
@@ -28,8 +37,9 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      # Also log in on PRs so they can read the registry build cache
+      # (fork PRs get a read-only token, which is enough for cache-from).
       - name: Login to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -51,10 +61,15 @@ jobs:
           context: .
           file: ./Dockerfile.gpu
           platforms: linux/amd64
+          # PRs only verify the image builds; nothing uses a loaded image, and
+          # loading a multi-GB image into the runner's daemon is slow.
           push: ${{ github.event_name != 'pull_request' }}
-          load: ${{ github.event_name == 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Registry cache instead of type=gha: GHA evicts entries unused for 7
+          # days (builds here are weeks apart, so it was always cold) and caps
+          # the repo at 10 GB. The GHCR cache tag persists between builds.
+          # Only master writes it; PRs read it.
+          cache-from: type=registry,ref=ghcr.io/mrgkanev/tensorflow-gpu-custom:buildcache
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=registry,ref=ghcr.io/mrgkanev/tensorflow-gpu-custom:buildcache,mode=max,image-manifest=true,oci-mediatypes=true' || '' }}
           provenance: false
